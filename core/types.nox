@@ -91,6 +91,10 @@ class ConfigEntry:
         self.is_default = is_default
 
 def clone_config_value(v: ConfigValue) -> ConfigValue:
+    # Scalar ConfigValue instances have immutable fields; skip empty list/dict allocations
+    if v.kind != VAL_ARRAY and v.kind != VAL_OBJECT:
+        return v
+
     cloned_arr: list[ConfigValue] = []
     idx: int = 0
     while idx < len(v.arr):

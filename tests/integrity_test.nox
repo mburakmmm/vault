@@ -3,7 +3,7 @@
 
 from nox.test import assert_true, assert_eq_str, assert_eq_int
 from nox.fs import write_string, remove_file, exists
-from vault import ConfigBuilder, ConfigSchema, ConfigSnapshot, ConfigError, SignedConfigSource, ERR_CONFIG_SIGNATURE_INVALID, compute_blake3_hex, compute_sha3_256_hex, verify_payload_blake3, verify_payload_ed25519, require_valid_ed25519, publisher_key_fingerprint, run_cli
+from vault import ConfigBuilder, ConfigSchema, ConfigSnapshot, ConfigError, SignedConfigSource, ERR_CONFIG_SIGNATURE_INVALID, ERR_CONFIG_PATH_OUTSIDE_ROOT, compute_blake3_hex, compute_sha3_256_hex, verify_payload_blake3, verify_payload_ed25519, require_valid_ed25519, publisher_key_fingerprint, compute_file_sha256_hex, verify_file_sha256, run_cli
 
 # RFC 8032 public dummy test vector (zero real secrets)
 RFC_PUB_HEX: str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
@@ -114,4 +114,27 @@ def test_signed_config_sources_json_toml_dotenv() -> None:
 test_blake3_and_sha3_verification()
 test_ed25519_verification_and_fingerprint()
 test_signed_config_sources_json_toml_dotenv()
+
+def test_streaming_file_sha256_integrity() -> None:
+    p_tmp: str = "fixtures/temp_sha256_test.json"
+    write_string(p_tmp, JSON_PAYLOAD)
+    try:
+        digest: str = compute_file_sha256_hex(p_tmp, "fixtures")
+        assert_eq_int(len(digest), 64, "streaming file sha256 hex len")
+        assert_true(verify_file_sha256(p_tmp, digest, "fixtures"), "matching file sha256 passes")
+        assert_true(not verify_file_sha256(p_tmp, "0" * 64, "fixtures"), "mismatched file sha256 fails")
+        assert_true(not verify_file_sha256(p_tmp, "short", "fixtures"), "short file sha256 fails")
+
+        escaped: bool = False
+        try:
+            compute_file_sha256_hex("README.md", "fixtures")
+        except ConfigError as err:
+            escaped = err.code == ERR_CONFIG_PATH_OUTSIDE_ROOT
+        assert_true(escaped, "file sha256 must enforce allowed_root confinement")
+    finally:
+        if exists(p_tmp):
+            remove_file(p_tmp)
+    print("PASS: test_streaming_file_sha256_integrity")
+
+test_streaming_file_sha256_integrity()
 print("ALL INTEGRITY & SIGNED CONFIG TESTS PASSED!")

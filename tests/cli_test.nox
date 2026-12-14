@@ -27,7 +27,7 @@ def test_cli_version() -> None:
     assert run_cli(["version"]) == 0
     assert run_cli(["--version"]) == 0
     assert run_cli(["-v"]) == 0
-    assert CLI_VERSION == "1.2.0"
+    assert CLI_VERSION == "1.3.0"
     print("PASS: test_cli_version")
 
 def test_cli_validate_success() -> None:
@@ -151,8 +151,8 @@ def resolve_noxc() -> str:
 def test_vault_import_cli_isolation() -> None:
     # P0 Regression: Importing vault or cli.main MUST NOT read process CLI arguments
     # or invoke nox.os.exit() at module load time (CLI execution lives solely in cli/entry.nox).
-    assert vault.version() == "1.2.0"
-    assert CLI_VERSION == "1.2.0"
+    assert vault.version() == "1.3.0"
+    assert CLI_VERSION == "1.3.0"
 
     # Direct verification: host process flags are never hijacked on import
     parsed_host: CliOptions = parse_cli_args(["validate", "--config=fixtures/config/app.toml", "--root=."])
@@ -167,7 +167,7 @@ def test_vault_import_cli_isolation() -> None:
 
     out_cli: Output = Command(noxc_bin).arg("run").arg("cli/entry.nox").arg("--").arg("version").run()
     assert out_cli.success(), "cli/entry.nox version must exit 0; stderr=" + out_cli.stderr
-    assert "vault version 1.2.0" in out_cli.stdout
+    assert "vault version 1.3.0" in out_cli.stdout
     print("PASS: test_vault_import_cli_isolation")
 
 # Run all test functions

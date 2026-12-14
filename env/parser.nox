@@ -79,15 +79,8 @@ def parse_dotenv(text: str) -> list[EnvEntry]:
     if total_len > MAX_FILE_SIZE:
         raise EnvParseError("CONFIG_SIZE_LIMIT", 1, 1, "", "input size exceeds 1 MiB limit")
     
-    # 2. Reject embedded NUL byte (scanned by raw byte value to avoid C-string terminator issues)
-    scan_idx: int = 0
-    has_null: bool = False
-    while scan_idx < total_len and not has_null:
-        if nox.strings.byte_at(text, scan_idx) == 0:
-            has_null = True
-        scan_idx = scan_idx + 1
-
-    if has_null:
+    # 2. Reject embedded NUL byte (SIMD memchr via NOX v2.9.4 index_of_byte)
+    if nox.strings.index_of_byte(text, 0, 0) >= 0:
         raise EnvParseError("CONFIG_PARSE_ERROR", 1, 1, "", "input contains forbidden null byte")
 
     # 3. Strip UTF-8 BOM if present at the start (0xEF, 0xBB, 0xBF is 1 codepoint U+FEFF)
@@ -123,20 +116,13 @@ def parse_dotenv(text: str) -> list[EnvEntry]:
             if nox.strings.starts_with(content, "export ") or nox.strings.starts_with(content, "export\t"):
                 content = nox.strings.trim(content[6:len(content)])
 
-            # Find equals sign delimiter '=' by codepoint index
-            eq_idx: int = -1
-            c_i: int = 0
-            while c_i < len(content):
-                if content[c_i] == "=":
-                    eq_idx = c_i
-                    break
-                c_i = c_i + 1
-
+            # Find equals sign delimiter '=' by SIMD byte scan (ASCII 61)
+            eq_idx: int = nox.strings.index_of_byte(content, 61, 0)
             if eq_idx < 0:
                 raise EnvParseError("CONFIG_PARSE_ERROR", line_num, 1, "", "missing '=' delimiter in assignment")
 
             # Extract and validate key part
-            raw_key: str = nox.strings.trim(content[0:eq_idx])
+            raw_key: str = nox.strings.trim(nox.strings.byte_slice(content, 0, eq_idx))
             _validate_key_grammar(raw_key, line_num)
 
             # Duplicate key check
@@ -145,7 +131,7 @@ def parse_dotenv(text: str) -> list[EnvEntry]:
             seen_keys[raw_key] = True
 
             # Extract raw value part
-            raw_val_part: str = content[eq_idx + 1:len(content)]
+            raw_val_part: str = nox.strings.byte_slice(content, eq_idx + 1, nox.strings.byte_len(content))
             val_trimmed: str = nox.strings.trim_start(raw_val_part)
 
             val_res: str = ""
@@ -221,26 +207,29 @@ def parse_dotenv(text: str) -> list[EnvEntry]:
                 val_res = val_buf
 
             else:
-                # Unquoted value: check for inline comments starting with '#' preceded by whitespace
-                val_len: int = len(val_trimmed)
-                curr_idx: int = 0
-                end_pos: int = val_len
-                comment_found: bool = False
+                # Unquoted value: SIMD fast-path when no '#' (ASCII 35) is present
+                if nox.strings.index_of_byte(val_trimmed, 35, 0) < 0:
+                    val_res = nox.strings.trim_end(val_trimmed)
+                else:
+                    val_len: int = len(val_trimmed)
+                    curr_idx: int = 0
+                    end_pos: int = val_len
+                    comment_found: bool = False
 
-                while curr_idx < val_len and not comment_found:
-                    ch: str = val_trimmed[curr_idx]
-                    if ch == "#":
-                        if curr_idx == 0:
-                            end_pos = 0
-                            comment_found = True
-                        else:
-                            prev_ch: str = val_trimmed[curr_idx - 1]
-                            if prev_ch == " " or prev_ch == "\t":
-                                end_pos = curr_idx - 1
+                    while curr_idx < val_len and not comment_found:
+                        ch: str = val_trimmed[curr_idx]
+                        if ch == "#":
+                            if curr_idx == 0:
+                                end_pos = 0
                                 comment_found = True
-                    curr_idx = curr_idx + 1
-                
-                val_res = nox.strings.trim_end(val_trimmed[0:end_pos])
+                            else:
+                                prev_ch: str = val_trimmed[curr_idx - 1]
+                                if prev_ch == " " or prev_ch == "\t":
+                                    end_pos = curr_idx - 1
+                                    comment_found = True
+                        curr_idx = curr_idx + 1
+                    
+                    val_res = nox.strings.trim_end(val_trimmed[0:end_pos])
 
             # Check value size limit (64 KiB)
             if nox.strings.byte_len(val_res) > MAX_VALUE_SIZE:

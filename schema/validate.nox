@@ -58,32 +58,49 @@ def _type_name(t: int) -> str:
         return "object"
     return "unknown"
 
-def _sort_diagnostics(diags: list[SafeConfigDiagnostic]) -> list[SafeConfigDiagnostic]:
-    result: list[SafeConfigDiagnostic] = []
-    idx: int = 0
-    while idx < len(diags):
-        result.append(diags[idx])
-        idx = idx + 1
+def _diag_le(a: SafeConfigDiagnostic, b: SafeConfigDiagnostic) -> bool:
+    if a.key < b.key:
+        return True
+    if a.key > b.key:
+        return False
+    return a.code <= b.code
 
-    n: int = len(result)
+def _merge_sorted_diagnostics(left: list[SafeConfigDiagnostic], right: list[SafeConfigDiagnostic]) -> list[SafeConfigDiagnostic]:
+    out: list[SafeConfigDiagnostic] = []
     i: int = 0
-    while i < n:
-        j: int = 0
-        while j < n - i - 1:
-            swap: bool = False
-            if result[j].key > result[j + 1].key:
-                swap = True
-            elif result[j].key == result[j + 1].key and result[j].code > result[j + 1].code:
-                swap = True
-
-            if swap:
-                temp: SafeConfigDiagnostic = result[j]
-                result[j] = result[j + 1]
-                result[j + 1] = temp
+    j: int = 0
+    n_l: int = len(left)
+    n_r: int = len(right)
+    while i < n_l and j < n_r:
+        if _diag_le(left[i], right[j]):
+            out.append(left[i])
+            i = i + 1
+        else:
+            out.append(right[j])
             j = j + 1
+    while i < n_l:
+        out.append(left[i])
         i = i + 1
+    while j < n_r:
+        out.append(right[j])
+        j = j + 1
+    return out
 
-    return result
+def _sort_diagnostics_range(diags: list[SafeConfigDiagnostic], lo: int, hi: int) -> list[SafeConfigDiagnostic]:
+    count: int = hi - lo
+    if count <= 0:
+        return []
+    if count == 1:
+        single: list[SafeConfigDiagnostic] = []
+        single.append(diags[lo])
+        return single
+    mid: int = lo + (count // 2)
+    left: list[SafeConfigDiagnostic] = _sort_diagnostics_range(diags, lo, mid)
+    right: list[SafeConfigDiagnostic] = _sort_diagnostics_range(diags, mid, hi)
+    return _merge_sorted_diagnostics(left, right)
+
+def _sort_diagnostics(diags: list[SafeConfigDiagnostic]) -> list[SafeConfigDiagnostic]:
+    return _sort_diagnostics_range(diags, 0, len(diags))
 
 def populate_schema_defaults(entries: dict[str, ConfigEntry], schema: ConfigSchema) -> None:
     field_keys: list[str] = schema.keys()

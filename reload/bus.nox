@@ -5,29 +5,54 @@
 # isolated OS worker threads (nox.thread.start) and M:N fibers on both QBE and LLVM backends.
 
 from core.snapshot import ConfigSnapshot
-from nox.atomic import AtomicRef, new_ref, from_ref_handle
+from nox.atomic import AtomicRef, new_ref, from_ref_handle, Event, new_event, from_event_handle
 
 __all__: list[str] = ["SharedConfigBus", "create_config_bus", "attach_config_bus"]
 
 class SharedConfigBus:
     _ref: AtomicRef
+    _event: Event
+    _has_event: bool
     _is_owner: bool
     _closed: bool
 
-    def __init__(self: SharedConfigBus, initial_payload: str, existing_handle: int = 0) -> None:
+    def __init__(self: SharedConfigBus, initial_payload: str, existing_handle: int = 0, existing_event_handle: int = 0) -> None:
         if existing_handle != 0:
             self._ref = from_ref_handle(existing_handle)
             self._is_owner = False
+            if existing_event_handle != 0:
+                self._event = from_event_handle(existing_event_handle)
+                self._has_event = True
+            else:
+                self._event = from_event_handle(0)
+                self._has_event = False
         else:
             self._ref = new_ref(initial_payload)
+            self._event = new_event()
+            self._has_event = True
             self._is_owner = True
         self._closed = False
 
     def handle(self: SharedConfigBus) -> int:
         return self._ref.handle
 
+    def event_handle(self: SharedConfigBus) -> int:
+        if self._has_event:
+            return self._event.handle
+        return 0
+
     def version(self: SharedConfigBus) -> int:
         return self._ref.version()
+
+    def generation(self: SharedConfigBus) -> int:
+        if self._has_event:
+            return self._event.generation()
+        return 0
+
+    def wait_for_update(self: SharedConfigBus, seen_generation: int, timeout_ms: int) -> bool:
+        if self._has_event:
+            return self._event.wait_generation(seen_generation, timeout_ms)
+        return False
 
     def read_payload(self: SharedConfigBus) -> str:
         return self._ref.get()
@@ -38,19 +63,27 @@ class SharedConfigBus:
         return None
 
     def publish_payload(self: SharedConfigBus, payload: str) -> int:
-        return self._ref.set(payload)
+        v: int = self._ref.set(payload)
+        if self._has_event:
+            self._event.pulse()
+        return v
 
     def publish_redacted_snapshot(self: SharedConfigBus, snap: ConfigSnapshot) -> int:
         # Always serializes sanitized redacted JSON so secrets are never stored in shared IPC bytes.
-        return self._ref.set(snap.redacted_json())
+        v: int = self._ref.set(snap.redacted_json())
+        if self._has_event:
+            self._event.pulse()
+        return v
 
     def close(self: SharedConfigBus) -> None:
         if self._is_owner and not self._closed:
             self._ref.free()
+            if self._has_event:
+                self._event.free()
             self._closed = True
 
 def create_config_bus(initial_payload: str = "{}") -> SharedConfigBus:
-    return SharedConfigBus(initial_payload, 0)
+    return SharedConfigBus(initial_payload, 0, 0)
 
-def attach_config_bus(bus_handle: int) -> SharedConfigBus:
-    return SharedConfigBus("", bus_handle)
+def attach_config_bus(bus_handle: int, event_handle: int = 0) -> SharedConfigBus:
+    return SharedConfigBus("", bus_handle, event_handle)

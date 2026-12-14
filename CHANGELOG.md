@@ -5,6 +5,27 @@ All notable changes to the `vault` library will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-14 (NOX v2.9.11 Ecosystem Upgrade — `nox.atomic.Event` Worker Wakeup, SIMD `.env` Byte Scanning, Streaming File SHA-256, `0600` Sealed Writer & Declarative `nox.json` Publish)
+
+### Added
+- **Cooperative Generation Wakeups on `SharedConfigBus` (`reload/bus.nox`, `tests/reload_test.nox`, `examples/worker_threads.nox`):**
+  - Integrated `nox.atomic.Event` (NOX `v2.9.0`) into `SharedConfigBus` (`event_handle()`, `generation()`, `wait_for_update(seen_generation, timeout_ms)`) and `attach_config_bus(bus_handle, event_handle=0)`, pulsing generation counters on `publish_payload()` and `publish_redacted_snapshot()` so worker threads wake cooperatively without fixed-interval polling.
+- **Streaming File Integrity & Atomic `0600` Sealed Writer (`secrets/integrity.nox`, `secrets/sealed.nox`, `vault.nox`):**
+  - Added root-confined streaming `compute_file_sha256_hex(path, allowed_root="")` and `verify_file_sha256(path, expected_hex, allowed_root="")` powered by `nox.crypto.sha256_file` (NOX `v2.8.2`) + constant-time hex comparison.
+  - Added fail-closed `write_sealed_file(path, sealed_json, allowed_root="")` validating `SealedEnvelope` structure before touching disk, enforcing `allowed_root` confinement, writing atomically via `nox.fs.write_string_atomic`, and setting `0600` POSIX permissions via `nox.fs.set_mode`.
+- **Declarative `nox.json` Publish Manifest (`nox.json`, `.github/workflows/ci.yml`):**
+  - Added `repository`, `description`, `license`, `tags`, and `"publish": {"ref": "v{version}"}` per NOX `v2.8.0+`, plus a `noxc publish --dry-run --json` validation gate in CI.
+
+### Changed & Improved
+- **SIMD Byte Scanning in `.env` Parser (`env/parser.nox`):**
+  - Replaced byte-by-byte NUL scanning, codepoint `'='` scanning, and unquoted `'#'` comment scanning in `parse_dotenv()` with `nox.strings.index_of_byte` and `nox.strings.byte_slice` (NOX `v2.9.4`).
+- **Framework-Wide Hot-Path Optimizations (`secrets/redact.nox`, `schema/validate.nox`, `interpolate/resolve.nox`, `core/types.nox`, `sources/memory.nox`):**
+  - Replaced $O(N^2)$ bubble sorts in `to_redacted_json()` (`_sort_keys`) and `validate_entries()` (`_sort_diagnostics`) with $O(N \log N)$ merge sort and upgraded `_redact_one_sentinel()` to SIMD `nox.strings.index_of` + `byte_slice`.
+  - Added `nox.strings.index_of_byte(..., 36, 0)` fast-path in `resolve_interpolations()` so non-template keys bypass graph/DFS/char-slicing completely, and upgraded template scanning/substitution to byte-sliced `nox.strings.join`.
+  - Eliminated unnecessary empty `list`/`dict` allocations for scalar values in `clone_config_value()` and added an $O(1)$ `_key_index` map to `MemorySource.set()`.
+- **Toolchain & CI Alignment (`ci.yml`, `release.yml`, `docs/`):**
+  - Upgraded validated NOX toolchain baseline from `v2.2.38` to `v2.9.11`, added `clang` / LLVM-MinGW setup on Windows & Linux CI runners for LLVM backend parity (`v2.2.212+`), and updated `nox_limitations.md`, `README.md`, `docs/api.md`, and `docs/compatibility.md`.
+
 ## [1.2.0] - 2026-11-20 (NOX v2.2.38 Integration — Genuine IP-Pinned HTTPS, Native DNS, AEAD Sealed Bundles, Prefix Env Discovery & Exception Base Fix)
 
 ### Added

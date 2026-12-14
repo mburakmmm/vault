@@ -40,73 +40,87 @@ def _val_to_string(v: ConfigValue, key: str) -> str:
 
 def extract_template_references(template: str, key_context: str) -> list[str]:
     refs: list[str] = []
-    n: int = len(template)
+    n_bytes: int = nox.strings.byte_len(template)
     i: int = 0
-    while i < n:
-        ch: str = template[i:i + 1]
-        if ch == "$":
-            if i + 1 < n and template[i:i + 2] == "$$":
-                i = i + 2
-            elif i + 1 < n and template[i:i + 2] == "${":
-                j: int = i + 2
-                found_close: bool = False
-                while j < n and not found_close:
-                    if template[j:j + 1] == "}":
-                        found_close = True
-                    else:
-                        j = j + 1
-                if not found_close:
+    while i < n_bytes:
+        dollar_pos: int = nox.strings.index_of_byte(template, 36, i)
+        if dollar_pos < 0:
+            break
+        if dollar_pos + 1 < n_bytes:
+            next_b: int = nox.strings.byte_at(template, dollar_pos + 1)
+            if next_b == 36: # '$$'
+                i = dollar_pos + 2
+                continue
+            elif next_b == 123: # '${'
+                close_pos: int = nox.strings.index_of_byte(template, 125, dollar_pos + 2)
+                if close_pos < 0:
                     raise ConfigError(ERR_CONFIG_PARSE_ERROR, key_context, "unclosed interpolation expression in template")
-                expr: str = template[i + 2:j]
+                expr: str = nox.strings.byte_slice(template, dollar_pos + 2, close_pos)
                 dash_idx: int = nox.strings.index_of(expr, ":-")
-                raw_ref: str = expr[0:dash_idx] if dash_idx >= 0 else expr
+                raw_ref: str = nox.strings.byte_slice(expr, 0, dash_idx) if dash_idx >= 0 else expr
                 ref_k: str = nox.strings.trim(raw_ref)
                 if len(ref_k) > 0:
                     if not _list_contains(refs, ref_k):
                         if len(refs) >= MAX_REFS_PER_VALUE:
                             raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key_context, "exceeded maximum references per value (64)")
                         refs.append(ref_k)
-                i = j + 1
-            else:
-                i = i + 1
-        else:
-            i = i + 1
+                i = close_pos + 1
+                continue
+        i = dollar_pos + 1
     return refs
 
 def substitute_template(key: str, template: str, merged: dict[str, ConfigEntry]) -> SubstituteResult:
-    res: str = ""
+    if nox.strings.index_of_byte(template, 36, 0) < 0:
+        if nox.strings.byte_len(template) > MAX_EXPANSION_LEN:
+            raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+        return SubstituteResult(template, False)
+
+    parts: list[str] = []
+    out_bytes: int = 0
     is_tainted: bool = False
-    n: int = len(template)
+    n_bytes: int = nox.strings.byte_len(template)
     i: int = 0
 
-    while i < n:
-        ch: str = template[i:i + 1]
-        if ch == "$":
-            if i + 1 < n and template[i:i + 2] == "$$":
-                # Escaped '$$' -> single '$'
-                res = res + "$"
-                i = i + 2
-            elif i + 1 < n and template[i:i + 2] == "${":
-                # Interpolation expression ${KEY} or ${KEY:-default}
-                j: int = i + 2
-                found_close: bool = False
-                while j < n and not found_close:
-                    if template[j:j + 1] == "}":
-                        found_close = True
-                    else:
-                        j = j + 1
-                if not found_close:
+    while i < n_bytes:
+        dollar_pos: int = nox.strings.index_of_byte(template, 36, i)
+        if dollar_pos < 0:
+            tail: str = nox.strings.byte_slice(template, i, n_bytes)
+            out_bytes = out_bytes + (n_bytes - i)
+            if out_bytes > MAX_EXPANSION_LEN:
+                raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+            parts.append(tail)
+            break
+
+        if dollar_pos > i:
+            lit: str = nox.strings.byte_slice(template, i, dollar_pos)
+            out_bytes = out_bytes + (dollar_pos - i)
+            if out_bytes > MAX_EXPANSION_LEN:
+                raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+            parts.append(lit)
+
+        if dollar_pos + 1 < n_bytes:
+            next_b: int = nox.strings.byte_at(template, dollar_pos + 1)
+            if next_b == 36: # '$$' -> '$'
+                out_bytes = out_bytes + 1
+                if out_bytes > MAX_EXPANSION_LEN:
+                    raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+                parts.append("$")
+                i = dollar_pos + 2
+                continue
+            elif next_b == 123: # '${...}'
+                close_pos: int = nox.strings.index_of_byte(template, 125, dollar_pos + 2)
+                if close_pos < 0:
                     raise ConfigError(ERR_CONFIG_PARSE_ERROR, key, "unclosed interpolation expression in template")
 
-                expr: str = template[i + 2:j]
+                expr: str = nox.strings.byte_slice(template, dollar_pos + 2, close_pos)
                 dash_idx: int = nox.strings.index_of(expr, ":-")
                 ref_k: str = ""
                 default_v: str = ""
                 has_def: bool = False
 
                 if dash_idx >= 0:
-                    ref_k = nox.strings.trim(expr[0:dash_idx])
-                    default_v = expr[dash_idx + 2:len(expr)]
+                    ref_k = nox.strings.trim(nox.strings.byte_slice(expr, 0, dash_idx))
+                    default_v = nox.strings.byte_slice(expr, dash_idx + 2, nox.strings.byte_len(expr))
                     has_def = True
                 else:
                     ref_k = nox.strings.trim(expr)
@@ -114,7 +128,6 @@ def substitute_template(key: str, template: str, merged: dict[str, ConfigEntry])
                 repl: str = ""
                 if ref_k in merged:
                     ref_entry: ConfigEntry = merged[ref_k]
-                    # Taint propagation check
                     if ref_entry.is_secret:
                         is_tainted = True
 
@@ -135,20 +148,20 @@ def substitute_template(key: str, template: str, merged: dict[str, ConfigEntry])
                     else:
                         raise ConfigError(ERR_CONFIG_MISSING, ref_k, "interpolation reference not found: " + ref_k)
 
-                res = res + repl
-                if len(res) > MAX_EXPANSION_LEN:
+                out_bytes = out_bytes + nox.strings.byte_len(repl)
+                if out_bytes > MAX_EXPANSION_LEN:
                     raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
-                i = j + 1
-            else:
-                res = res + "$"
-                i = i + 1
-        else:
-            res = res + ch
-            i = i + 1
-            if len(res) > MAX_EXPANSION_LEN:
-                raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+                parts.append(repl)
+                i = close_pos + 1
+                continue
 
-    return SubstituteResult(res, is_tainted)
+        out_bytes = out_bytes + 1
+        if out_bytes > MAX_EXPANSION_LEN:
+            raise ConfigError(ERR_CONFIG_SIZE_LIMIT, key, "interpolation expansion exceeds 128 KiB limit")
+        parts.append("$")
+        i = dollar_pos + 1
+
+    return SubstituteResult(nox.strings.join(parts, ""), is_tainted)
 
 class InterpolationResolver:
     deps: dict[str, list[str]]
@@ -185,39 +198,50 @@ class InterpolationResolver:
         self.ordered_keys.append(u)
 
 def resolve_interpolations(merged: dict[str, ConfigEntry]) -> dict[str, ConfigEntry]:
-    resolver: InterpolationResolver = InterpolationResolver(merged)
-
-    # 1. Extract dependency graph for all entries
+    # Fast-path: only keys containing '$' (ASCII 36) participate in dependency graph & substitution
+    template_keys: list[str] = []
     all_keys: list[str] = merged.keys()
     k_idx: int = 0
     while k_idx < len(all_keys):
         k: str = all_keys[k_idx]
         entry: ConfigEntry = merged[k]
         if entry.presence == PRESENCE_SUPPLIED and entry.val.kind == VAL_STRING:
-            resolver.deps[k] = extract_template_references(entry.val.s, k)
-        else:
-            resolver.deps[k] = []
+            if nox.strings.index_of_byte(entry.val.s, 36, 0) >= 0:
+                template_keys.append(k)
         k_idx = k_idx + 1
 
+    if len(template_keys) == 0:
+        return merged
+
+    resolver: InterpolationResolver = InterpolationResolver(merged)
+
+    # 1. Extract dependency graph only for template keys
+    t_idx: int = 0
+    while t_idx < len(template_keys):
+        tk: str = template_keys[t_idx]
+        resolver.deps[tk] = extract_template_references(merged[tk].val.s, tk)
+        t_idx = t_idx + 1
+
     # 2. Cycle detection and topological sort
-    k2_idx: int = 0
-    while k2_idx < len(all_keys):
-        k2: str = all_keys[k2_idx]
-        k_state: int = resolver.state[k2] if k2 in resolver.state else 0
+    t2_idx: int = 0
+    while t2_idx < len(template_keys):
+        tk2: str = template_keys[t2_idx]
+        k_state: int = resolver.state[tk2] if tk2 in resolver.state else 0
         if k_state == 0:
-            resolver.dfs(k2, 0)
-        k2_idx = k2_idx + 1
+            resolver.dfs(tk2, 0)
+        t2_idx = t2_idx + 1
 
     # 3. Resolve substitutions in topological order (dependencies before dependents)
     idx: int = 0
     while idx < len(resolver.ordered_keys):
         ok: str = resolver.ordered_keys[idx]
-        o_entry: ConfigEntry = merged[ok]
-        if o_entry.presence == PRESENCE_SUPPLIED and o_entry.val.kind == VAL_STRING:
-            s_res: SubstituteResult = substitute_template(ok, o_entry.val.s, merged)
-            o_entry.val = make_string(s_res.expanded)
-            if s_res.is_secret:
-                o_entry.is_secret = True
+        if ok in resolver.deps:
+            o_entry: ConfigEntry = merged[ok]
+            if o_entry.presence == PRESENCE_SUPPLIED and o_entry.val.kind == VAL_STRING:
+                s_res: SubstituteResult = substitute_template(ok, o_entry.val.s, merged)
+                o_entry.val = make_string(s_res.expanded)
+                if s_res.is_secret:
+                    o_entry.is_secret = True
         idx = idx + 1
 
     return merged

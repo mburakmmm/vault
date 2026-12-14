@@ -1,6 +1,6 @@
-# VAULT API Reference Manual (v1.2.0)
+# VAULT API Reference Manual (v1.3.0)
 
-`vault` is a reusable, framework-independent NOX 2.x library (baseline **NOX v2.2.38**) for type-safe configuration, environment management, cryptographic signature verification, authenticated AEAD secret sealing, and secret isolation.
+`vault` is a reusable, framework-independent NOX 2.x library (baseline **NOX v2.9.11**) for type-safe configuration, environment management, cryptographic signature verification, authenticated AEAD secret sealing, and secret isolation.
 
 ---
 

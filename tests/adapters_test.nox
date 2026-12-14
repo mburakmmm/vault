@@ -148,7 +148,7 @@ def test_nova_adapter() -> None:
 def test_core_isolation() -> None:
     # Importing vault core is completely independent of adapter definitions
     v: str = vault.version()
-    assert v == "1.2.0"
+    assert v == "1.3.0"
     print("PASS: test_core_isolation")
 
 def test_eco_01_adapter_reload_and_secret_rotation() -> None:

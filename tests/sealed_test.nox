@@ -3,7 +3,7 @@
 from nox.test import assert_true, assert_eq_str, assert_eq_int
 from nox.fs import write_string, remove_file, exists
 import nox.crypto
-from vault import ConfigBuilder, ConfigSchema, ConfigSnapshot, ConfigError, ERR_CONFIG_SECRET_SOURCE_DENIED, ERR_CONFIG_PARSE_ERROR
+from vault import ConfigBuilder, ConfigSchema, ConfigSnapshot, ConfigError, ERR_CONFIG_SECRET_SOURCE_DENIED, ERR_CONFIG_PARSE_ERROR, ERR_CONFIG_PATH_OUTSIDE_ROOT, write_sealed_file
 from secrets.mark import SecretValue
 from secrets.sealed import SealedEnvelope, seal_secret, open_secret, seal_config_bundle, open_config_bundle, sealed_envelope_from_json
 
@@ -57,8 +57,11 @@ def test_sealed_tamper_and_aad_rejection() -> None:
         prof_denied = err3.code == ERR_CONFIG_SECRET_SOURCE_DENIED
     assert prof_denied, "profile mismatch must fail closed"
 
-    # Ciphertext tamper fails closed
-    tampered: SealedEnvelope = SealedEnvelope(env.version, env.algorithm, env.format_name, env.profile, env.nonce_hex, "00" + env.ciphertext_hex[2:len(env.ciphertext_hex)])
+    # Ciphertext tamper fails closed (always flip first byte)
+    tamper_prefix: str = "ff"
+    if env.ciphertext_hex[0:2] == "ff":
+        tamper_prefix = "00"
+    tampered: SealedEnvelope = SealedEnvelope(env.version, env.algorithm, env.format_name, env.profile, env.nonce_hex, tamper_prefix + env.ciphertext_hex[2:len(env.ciphertext_hex)])
     tamper_denied: bool = False
     try:
         open_secret(key_good, "DB_PASS", tampered, "production")
@@ -111,4 +114,47 @@ def test_sealed_config_source_in_builder() -> None:
 test_seal_and_open_secret_roundtrip()
 test_sealed_tamper_and_aad_rejection()
 test_sealed_config_source_in_builder()
+
+def test_write_sealed_file_atomic_and_rejects_plaintext() -> None:
+    key_32: str = nox.crypto.secure_random_hex(32)
+    out_path: str = "fixtures/temp_written_sealed.json"
+    if exists(out_path):
+        remove_file(out_path)
+
+    # 1. Plaintext / invalid envelope must be rejected fail-closed before touching disk
+    plain_rejected: bool = False
+    try:
+        write_sealed_file(out_path, "{\"API_KEY\":\"plaintext_leak\"}", "fixtures")
+    except ConfigError as err_plain:
+        plain_rejected = err_plain.code == ERR_CONFIG_PARSE_ERROR
+    assert plain_rejected and not exists(out_path), "write_sealed_file must reject plaintext payloads"
+
+    # 2. Root confinement blocks writes outside allowed_root
+    escape_rejected: bool = False
+    sealed_json: str = seal_config_bundle(key_32, "API_KEY=written_secret_123\n", "dotenv", "production")
+    try:
+        write_sealed_file("../outside_sealed.json", sealed_json, "fixtures")
+    except ConfigError as err_esc:
+        escape_rejected = err_esc.code == ERR_CONFIG_PATH_OUTSIDE_ROOT
+    assert escape_rejected, "write_sealed_file must enforce allowed_root confinement"
+
+    # 3. Valid sealed bundle writes atomically and loads cleanly via ConfigBuilder
+    write_sealed_file(out_path, sealed_json, "fixtures")
+    assert exists(out_path), "sealed file must exist after write_sealed_file"
+
+    schema: ConfigSchema = ConfigSchema()
+    schema.add_string("API_KEY", True, False, "", True, True)
+    b: ConfigBuilder = ConfigBuilder()
+    b.with_allowed_root("fixtures")
+    b.with_profile("production")
+    b.with_schema(schema)
+    b.with_sealed_file(out_path, key_32, False)
+    snap: ConfigSnapshot = b.build()
+    assert snap.get_secret("API_KEY") == "written_secret_123"
+
+    if exists(out_path):
+        remove_file(out_path)
+    print("PASS: test_write_sealed_file_atomic_and_rejects_plaintext")
+
+test_write_sealed_file_atomic_and_rejects_plaintext()
 print("SEALED_TEST: ALL PASS")

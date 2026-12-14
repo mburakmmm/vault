@@ -1,11 +1,27 @@
 {
   "name": "vault",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "source": "nox",
+  "repository": "https://github.com/mburakmmm/vault",
+  "description": "Deterministic configuration, .env, typed schema validation, AEAD sealed secrets, and pinned HTTPS providers for Nox",
+  "license": "MIT",
+  "tags": [
+    "config",
+    "env",
+    "dotenv",
+    "secrets",
+    "aead",
+    "schema",
+    "validation",
+    "security"
+  ],
   "entry": "vault.nox",
   "bin": {
     "name": "vault",
     "path": "cli/entry.nox"
+  },
+  "publish": {
+    "ref": "v{version}"
   },
   "dependencies": {}
 }

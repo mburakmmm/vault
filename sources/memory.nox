@@ -7,6 +7,7 @@ from sources.interface import ConfigSource
 class MemorySource(ConfigSource):
     entries: list[ConfigEntry]
     is_default: bool
+    _key_index: dict[str, int]
 
     def __init__(self: MemorySource, id: str, rank: int, profile: str, is_default: bool) -> None:
         self.id = id
@@ -15,6 +16,7 @@ class MemorySource(ConfigSource):
         self.profile = profile
         self.is_default = is_default
         self.entries = []
+        self._key_index = {}
 
     def set(self: MemorySource, key: str, val: ConfigValue) -> None:
         presence: int = PRESENCE_SUPPLIED
@@ -27,15 +29,11 @@ class MemorySource(ConfigSource):
         origin: SourceOrigin = SourceOrigin(self.id, self.kind, self.profile, self.rank)
         entry: ConfigEntry = ConfigEntry(key, val, presence, origin, False, self.is_default)
 
-        # Update if key already exists, else append
-        found: bool = False
-        idx: int = 0
-        while idx < len(self.entries):
-            if self.entries[idx].key == key:
-                self.entries[idx] = entry
-                found = True
-            idx = idx + 1
-        if not found:
+        if key in self._key_index:
+            pos: int = self._key_index[key]
+            self.entries[pos] = entry
+        else:
+            self._key_index[key] = len(self.entries)
             self.entries.append(entry)
 
     def set_string(self: MemorySource, key: str, val: str) -> None:

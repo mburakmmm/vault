@@ -13,7 +13,8 @@ async def worker_loop(worker_spec: str) -> str:
     parts: list[str] = nox.strings.split(worker_spec, ":")
     worker_id: int = int(parts[0])
     bus_handle: int = int(parts[1])
-    bus: SharedConfigBus = attach_config_bus(bus_handle)
+    ev_handle: int = int(parts[2])
+    bus: SharedConfigBus = attach_config_bus(bus_handle, ev_handle)
 
     schema: ConfigSchema = ConfigSchema()
     schema.add_string("SERVICE_NAME", True, True, "WorkerService", False, True)
@@ -23,11 +24,9 @@ async def worker_loop(worker_spec: str) -> str:
     src: MemorySource = MemorySource("worker_" + str(worker_id), 5, "base", False)
     src.set_string("PORT", str(8000 + worker_id))
 
-    # Wait until coordinator publishes an updated manifest (version >= 1)
-    attempts: int = 0
-    while bus.version() < 1 and attempts < 200:
-        nox.time.sleep_ms(5)
-        attempts = attempts + 1
+    # Wait cooperatively on nox.atomic.Event generation broadcast (NOX v2.9.0+)
+    if bus.version() < 1:
+        bus.wait_for_update(0, 2000)
 
     payload: str = bus.read_payload()
     last_ver: int = bus.version()
@@ -46,8 +45,8 @@ async def run_coordinated_workers() -> None:
     bus: SharedConfigBus = SharedConfigBus("{\"DATABASE_URL\": \"postgres://primary:5432/app\"}")
 
     # Launch two isolated OS worker threads (QBE) / M:N tasks (LLVM) passing portable str specs
-    t1: ThreadHandle[str] = nox.thread.start(worker_loop, "1:" + str(bus.handle()))
-    t2: ThreadHandle[str] = nox.thread.start(worker_loop, "2:" + str(bus.handle()))
+    t1: ThreadHandle[str] = nox.thread.start(worker_loop, "1:" + str(bus.handle()) + ":" + str(bus.event_handle()))
+    t2: ThreadHandle[str] = nox.thread.start(worker_loop, "2:" + str(bus.handle()) + ":" + str(bus.event_handle()))
 
     # Coordinator broadcasts failover configuration update
     nox.time.sleep_ms(10)
